@@ -272,6 +272,29 @@ class OrgServiceTest {
         JobDiff deleted = service.getChangesBetweenDates("j1", LocalDate.of(2020, 3, 1), LocalDate.of(2020, 6, 1));
         assertEquals(LifecycleTransition.DELETED, deleted.lifecycle());
         assertTrue(deleted.hasChanges());
+        assertEquals(1, deleted.events().size());
+        assertEquals(ChangeType.DELETE, deleted.events().getFirst().type());
+    }
+
+    @Test
+    void getChangesBetweenDatesRecordsRoundTripIntermediateEvents() {
+        List<Person> persons = List.of(person("p1", "Jane", "Doe"));
+        List<Change> changes = List.of(
+                createJob("c1", "j1", "2020-01-01", "Analyst", usd(80000)),
+                hire("h1", "j1", "2020-02-01", "p1"),
+                depart("d1", "j1", "2020-03-01", "p1")
+        );
+
+        OrgService service = new OrgService(changes, persons);
+        JobDiff diff = service.getChangesBetweenDates("j1", LocalDate.of(2020, 1, 15), LocalDate.of(2020, 3, 15));
+
+        assertEquals(LifecycleTransition.UNCHANGED_ACTIVE, diff.lifecycle());
+        assertTrue(diff.changes().isEmpty(), "Net state returned to Open");
+        assertEquals(2, diff.events().size(), "Intermediate HIRE and DEPART events are preserved");
+        assertEquals(ChangeType.HIRE, diff.events().get(0).type());
+        assertEquals(ChangeType.DEPART, diff.events().get(1).type());
+        assertEquals("VOLUNTARY", diff.events().get(1).departType());
+        assertTrue(diff.hasChanges());
     }
 
     @Test

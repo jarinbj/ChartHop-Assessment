@@ -8,7 +8,8 @@ public record JobDiff(
         LocalDate fromDate,
         LocalDate toDate,
         LifecycleTransition lifecycle,
-        List<FieldChange> changes
+        List<FieldChange> changes,
+        List<ChangeEvent> events
 ) {
     public enum LifecycleTransition {
         UNCHANGED_ACTIVE,
@@ -19,11 +20,13 @@ public record JobDiff(
 
     public JobDiff {
         changes = changes == null ? List.of() : List.copyOf(changes);
+        events = events == null ? List.of() : List.copyOf(events);
     }
 
     public boolean hasChanges() {
         return lifecycle == LifecycleTransition.CREATED
                 || lifecycle == LifecycleTransition.DELETED
-                || !changes.isEmpty();
+                || !changes.isEmpty()
+                || !events.isEmpty();
     }
 }

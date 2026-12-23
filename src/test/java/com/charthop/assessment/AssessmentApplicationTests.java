@@ -52,6 +52,9 @@ class AssessmentApplicationTests {
         assertTrue(output.contains("$450,000 USD"));
         assertTrue(output.contains("CEO - Rose Radu [5a13d80dcfed7957fe6c04a2]"));
         assertTrue(output.contains("title: VP of Finance -> CFO"));
+        assertTrue(output.contains("Change history (4 event(s)):"));
+        assertTrue(output.contains("comp.base: 180000 -> 400000"));
+        assertTrue(output.contains("comp.base: 400000 -> 450000"));
         assertTrue(output.contains("$986,000"));
         assertTrue(output.contains("job_id,title,person_name,manager_job_id,effective_manager_job_id,base_compensation,currency"));
         assertTrue(output.contains("5cc733cb69c8aa4637693d34"));

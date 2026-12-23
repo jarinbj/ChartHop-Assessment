@@ -2,6 +2,7 @@ package com.charthop.assessment;
 
 import com.charthop.assessment.io.JsonDataLoader;
 import com.charthop.assessment.model.Change;
+import com.charthop.assessment.model.ChangeEvent;
 import com.charthop.assessment.model.Compensation;
 import com.charthop.assessment.model.DataQualityIssue;
 import com.charthop.assessment.model.FieldChange;
@@ -263,14 +264,35 @@ public class AssessmentApplication {
             out.println();
             out.printf("Changes for '%s' (%s -> %s):%n", diff.jobId(), diff.fromDate(), diff.toDate());
             out.println("  Lifecycle: " + diff.lifecycle());
+            out.println("  Net field changes:");
             if (diff.changes().isEmpty()) {
-                out.println("  No field changes.");
+                out.println("    (none)");
             } else {
                 for (FieldChange change : diff.changes()) {
-                    out.printf("  - %s: %s -> %s%n",
+                    out.printf("    - %s: %s -> %s%n",
                             change.field(),
                             formatDiffValue(change.before()),
                             formatDiffValue(change.after()));
+                }
+            }
+            if (!diff.events().isEmpty()) {
+                out.printf("  Change history (%d event(s)):%n", diff.events().size());
+                for (ChangeEvent event : diff.events()) {
+                    StringBuilder meta = new StringBuilder();
+                    if (event.promotionType() != null) {
+                        meta.append(" [").append(event.promotionType()).append("]");
+                    }
+                    if (event.departType() != null) {
+                        meta.append(" [").append(event.departType()).append("]");
+                    }
+                    out.printf("    * %s %s%s (id=%s)%n",
+                            event.date(), event.type(), meta, event.changeId());
+                    for (FieldChange fc : event.fieldChanges()) {
+                        out.printf("        %s: %s -> %s%n",
+                                fc.field(),
+                                formatDiffValue(fc.before()),
+                                formatDiffValue(fc.after()));
+                    }
                 }
             }
         } catch (IllegalArgumentException e) {

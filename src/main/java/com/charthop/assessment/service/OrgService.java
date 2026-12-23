@@ -2,6 +2,7 @@ package com.charthop.assessment.service;
 
 import com.charthop.assessment.model.Change;
 import com.charthop.assessment.model.ChangeData;
+import com.charthop.assessment.model.ChangeEvent;
 import com.charthop.assessment.model.ChangeStatus;
 import com.charthop.assessment.model.ChangeType;
 import com.charthop.assessment.model.Compensation;
@@ -169,24 +170,65 @@ public class OrgService {
                     "dateA (" + dateA + ") must not be after dateB (" + dateB + ")");
         }
 
-        Optional<JobSnapshot> beforeOpt = getJobOnDate(jobId, dateA);
-        Optional<JobSnapshot> afterOpt = getJobOnDate(jobId, dateB);
+        List<Change> jobChanges = validChangesByJobId.get(jobId);
+        if (jobChanges == null || jobChanges.isEmpty()) {
+            return new JobDiff(jobId, dateA, dateB, LifecycleTransition.NOT_EXISTENT, List.of(), List.of());
+        }
 
-        if (beforeOpt.isEmpty() && afterOpt.isEmpty()) {
-            return new JobDiff(jobId, dateA, dateB, LifecycleTransition.NOT_EXISTENT, List.of());
+        MutableJobState state = new MutableJobState();
+        JobSnapshot beforeSnapshot = null;
+        boolean capturedBefore = false;
+        List<ChangeEvent> events = new ArrayList<>();
+
+        for (Change change : jobChanges) {
+            if (change.date().isAfter(dateB)) {
+                break;
+            }
+            if (!capturedBefore && change.date().isAfter(dateA)) {
+                beforeSnapshot = state.toSnapshot(jobId, this::resolvePersonName);
+                capturedBefore = true;
+            }
+
+            if (!capturedBefore) {
+                state.apply(change);
+            } else {
+                JobSnapshot stepBefore = state.toSnapshot(jobId, this::resolvePersonName);
+                state.apply(change);
+                JobSnapshot stepAfter = state.toSnapshot(jobId, this::resolvePersonName);
+                List<FieldChange> stepChanges = computeFieldChanges(stepBefore, stepAfter);
+                ChangeData data = change.data();
+                events.add(new ChangeEvent(
+                        change.id(),
+                        change.date(),
+                        change.createAt(),
+                        change.type(),
+                        data != null ? data.promotionType() : null,
+                        data != null ? data.departType() : null,
+                        stepChanges
+                ));
+            }
+        }
+
+        if (!capturedBefore) {
+            beforeSnapshot = state.toSnapshot(jobId, this::resolvePersonName);
+        }
+        JobSnapshot afterSnapshot = state.toSnapshot(jobId, this::resolvePersonName);
+
+        if (beforeSnapshot == null && afterSnapshot == null) {
+            return new JobDiff(jobId, dateA, dateB, LifecycleTransition.NOT_EXISTENT, List.of(), events);
         }
 
         LifecycleTransition lifecycle;
-        if (beforeOpt.isEmpty()) {
+        if (beforeSnapshot == null) {
             lifecycle = LifecycleTransition.CREATED;
-        } else if (afterOpt.isEmpty()) {
+        } else if (afterSnapshot == null) {
             lifecycle = LifecycleTransition.DELETED;
         } else {
             lifecycle = LifecycleTransition.UNCHANGED_ACTIVE;
         }
 
-        List<FieldChange> fieldChanges = computeFieldChanges(beforeOpt.orElse(null), afterOpt.orElse(null));
-        return new JobDiff(jobId, dateA, dateB, lifecycle, fieldChanges);
+        List<FieldChange> netChanges = computeFieldChanges(beforeSnapshot, afterSnapshot);
+        return new JobDiff(jobId, dateA, dateB, lifecycle, netChanges, events);
     }
 
     public Optional<BigDecimal> getCompensationRollup(String jobId, LocalDate date) {
@@ -295,18 +337,29 @@ public class OrgService {
     }
 
     private Optional<JobSnapshot> replayJob(String jobId, List<Change> jobChanges, LocalDate date) {
-        boolean created = false;
-        String title = null;
-        String personId = null;
-        String managerId = null;
-        Compensation comp = null;
-        Map<String, Object> fields = new LinkedHashMap<>();
-
+        MutableJobState state = new MutableJobState();
         for (Change change : jobChanges) {
             if (change.date().isAfter(date)) {
                 break;
             }
+            state.apply(change);
+            if (state.deleted) {
+                return Optional.empty();
+            }
+        }
+        return Optional.ofNullable(state.toSnapshot(jobId, this::resolvePersonName));
+    }
 
+    private static final class MutableJobState {
+        private boolean created;
+        private boolean deleted;
+        private String title;
+        private String personId;
+        private String managerId;
+        private Compensation comp;
+        private final Map<String, Object> fields = new LinkedHashMap<>();
+
+        private void apply(Change change) {
             switch (change.type()) {
                 case CREATE -> {
                     created = true;
@@ -345,18 +398,16 @@ public class OrgService {
                     }
                 }
                 case DEPART -> personId = null;
-                case DELETE -> {
-                    return Optional.empty();
-                }
+                case DELETE -> deleted = true;
             }
         }
 
-        if (!created) {
-            return Optional.empty();
+        private JobSnapshot toSnapshot(String jobId, java.util.function.Function<String, String> personNameResolver) {
+            if (!created || deleted) {
+                return null;
+            }
+            return new JobSnapshot(jobId, title, personId, personNameResolver.apply(personId), managerId, comp, fields);
         }
-
-        String personName = resolvePersonName(personId);
-        return Optional.of(new JobSnapshot(jobId, title, personId, personName, managerId, comp, fields));
     }
 
     private String resolvePersonName(String personId) {
