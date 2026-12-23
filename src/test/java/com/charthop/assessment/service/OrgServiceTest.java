@@ -170,6 +170,52 @@ class OrgServiceTest {
         // CSV preserves real manager_job_id="vp" AND resolved effective_manager_job_id="ceo"
         String csv = service.exportOrgOnDate(afterDelete);
         assertTrue(csv.contains("ic,Engineer,Carol IC,vp,ceo,100000,USD"));
+
+        // Deleted-manager orphan is surfaced in data quality issues
+        assertTrue(service.getDataQualityIssues().stream()
+                .anyMatch(i -> "ic".equals(i.jobId()) && "d2".equals(i.changeId())));
+    }
+
+    @Test
+    void ordersSameDayCreateFirstAndDeleteLastRegardlessOfCreateAt() {
+        List<Change> changes = List.of(
+                // UPDATE on same day with EARLIER createAt than CREATE
+                new Change("u1", "j1", ChangeType.UPDATE, LocalDate.of(2020, 1, 1), null, ChangeStatus.ACTIVE,
+                        new ChangeData(null, null, null, null, null, usd(120000), null), T1, null),
+                new Change("c1", "j1", ChangeType.CREATE, LocalDate.of(2020, 1, 1), null, ChangeStatus.ACTIVE,
+                        new ChangeData("Engineer", null, null, null, null, usd(100000), null), T2, null),
+                // DELETE on same day with EARLIER createAt than UPDATE
+                new Change("d1", "j1", ChangeType.DELETE, LocalDate.of(2020, 6, 1), null, ChangeStatus.ACTIVE,
+                        null, T1, null),
+                new Change("u2", "j1", ChangeType.UPDATE, LocalDate.of(2020, 6, 1), null, ChangeStatus.ACTIVE,
+                        new ChangeData("Senior Engineer", null, null, null, null, null, null), T2, null)
+        );
+
+        OrgService service = new OrgService(changes, List.of());
+
+        assertTrue(service.getDataQualityIssues().isEmpty(),
+                "Same-day CREATE+UPDATE and UPDATE+DELETE should not be flagged as out-of-lifecycle");
+        JobSnapshot jan1 = service.getJobOnDate("j1", LocalDate.of(2020, 1, 1)).orElseThrow();
+        assertEquals(0, BigDecimal.valueOf(120000).compareTo(jan1.comp().base()));
+        assertTrue(service.getJobOnDate("j1", LocalDate.of(2020, 6, 1)).isEmpty());
+    }
+
+    @Test
+    void getChangesBetweenDatesReportsCreatedAndDeletedLifecycle() {
+        List<Change> changes = List.of(
+                createJob("c1", "j1", "2020-02-01", "Temp Role", usd(90000)),
+                deleteJob("d1", "j1", "2020-03-01")
+        );
+
+        OrgService service = new OrgService(changes, List.of());
+        JobDiff diff = service.getChangesBetweenDates("j1", LocalDate.of(2020, 1, 1), LocalDate.of(2020, 4, 1));
+
+        assertEquals(LifecycleTransition.CREATED_AND_DELETED, diff.lifecycle());
+        assertTrue(diff.hasChanges());
+        assertTrue(diff.changes().isEmpty());
+        assertEquals(2, diff.events().size());
+        assertEquals(ChangeType.CREATE, diff.events().get(0).type());
+        assertEquals(ChangeType.DELETE, diff.events().get(1).type());
     }
 
     @Test

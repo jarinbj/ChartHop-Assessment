@@ -49,13 +49,24 @@ class OrgServiceIntegrationTest {
     }
 
     @Test
-    void recordsPreCreateDataQualityIssueForVpOfFinance() {
+    void recordsPreCreateAndDeletedManagerOrphanDataQualityIssues() {
         List<DataQualityIssue> issues = orgService.getDataQualityIssues();
-        assertEquals(1, issues.size());
-        DataQualityIssue issue = issues.getFirst();
-        assertEquals(CFO_JOB_ID, issue.jobId());
-        assertEquals("5cc733cb69c8aa4637693d34", issue.changeId());
-        assertEquals(LocalDate.of(2016, 3, 21), issue.date());
+        assertEquals(3, issues.size());
+
+        assertTrue(issues.stream().anyMatch(i ->
+                CFO_JOB_ID.equals(i.jobId())
+                        && "5cc733cb69c8aa4637693d34".equals(i.changeId())
+                        && LocalDate.of(2016, 3, 21).equals(i.date())));
+
+        assertTrue(issues.stream().anyMatch(i ->
+                SR_ACC_1_JOB_ID.equals(i.jobId())
+                        && "5aea72efaa13f14226f53e64".equals(i.changeId())
+                        && LocalDate.of(2021, 2, 1).equals(i.date())));
+
+        assertTrue(issues.stream().anyMatch(i ->
+                SR_ACC_2_OPEN_JOB_ID.equals(i.jobId())
+                        && "5aea72efaa13f14226f53e64".equals(i.changeId())
+                        && LocalDate.of(2021, 2, 1).equals(i.date())));
     }
 
     @Test

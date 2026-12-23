@@ -15,6 +15,7 @@ public record JobDiff(
         UNCHANGED_ACTIVE,
         CREATED,
         DELETED,
+        CREATED_AND_DELETED,
         NOT_EXISTENT
     }
 
@@ -26,6 +27,7 @@ public record JobDiff(
     public boolean hasChanges() {
         return lifecycle == LifecycleTransition.CREATED
                 || lifecycle == LifecycleTransition.DELETED
+                || lifecycle == LifecycleTransition.CREATED_AND_DELETED
                 || !changes.isEmpty()
                 || !events.isEmpty();
     }

@@ -39,8 +39,20 @@ public class OrgService {
 
     private static final Comparator<Change> CHANGE_ORDER = Comparator
             .comparing(Change::date, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparingInt(OrgService::lifecycleRank)
             .thenComparing(Change::createAt, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(Change::id, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private static int lifecycleRank(Change change) {
+        if (change == null || change.type() == null) {
+            return 1;
+        }
+        return switch (change.type()) {
+            case CREATE -> 0;
+            case DELETE -> 2;
+            case UPDATE, HIRE, DEPART -> 1;
+        };
+    }
 
     private final Map<String, Person> personsById;
     private final Map<String, List<Change>> validChangesByJobId;
@@ -123,7 +135,29 @@ public class OrgService {
 
         this.validChangesByJobId = Collections.unmodifiableMap(sanitizedByJob);
         this.createDateByJobId = Collections.unmodifiableMap(createDates);
+        detectDeletedManagerOrphans(issues);
         this.dataQualityIssues = List.copyOf(issues);
+    }
+
+    private void detectDeletedManagerOrphans(List<DataQualityIssue> issues) {
+        for (Map.Entry<String, List<Change>> entry : validChangesByJobId.entrySet()) {
+            String deletedJobId = entry.getKey();
+            List<Change> jobChanges = entry.getValue();
+            Change deleteChange = jobChanges.getLast();
+            if (deleteChange.type() != ChangeType.DELETE) {
+                continue;
+            }
+            LocalDate deleteDate = deleteChange.date();
+            Map<String, JobSnapshot> activeOnDelete = getActiveJobsOnDate(deleteDate);
+            for (JobSnapshot activeJob : activeOnDelete.values()) {
+                if (deletedJobId.equals(activeJob.managerId())) {
+                    recordIssue(issues, Severity.WARNING, activeJob.jobId(), deleteChange.id(), deleteDate,
+                            "Manager job " + deletedJobId + " was deleted on " + deleteDate
+                                    + " while job " + activeJob.jobId()
+                                    + " still reports to it; re-parented to nearest living ancestor in reporting logic");
+                }
+            }
+        }
     }
 
     public List<DataQualityIssue> getDataQualityIssues() {
@@ -215,7 +249,10 @@ public class OrgService {
         JobSnapshot afterSnapshot = state.toSnapshot(jobId, this::resolvePersonName);
 
         if (beforeSnapshot == null && afterSnapshot == null) {
-            return new JobDiff(jobId, dateA, dateB, LifecycleTransition.NOT_EXISTENT, List.of(), events);
+            LifecycleTransition lifecycle = events.isEmpty()
+                    ? LifecycleTransition.NOT_EXISTENT
+                    : LifecycleTransition.CREATED_AND_DELETED;
+            return new JobDiff(jobId, dateA, dateB, lifecycle, List.of(), events);
         }
 
         LifecycleTransition lifecycle;
