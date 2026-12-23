@@ -1,14 +1,18 @@
 package com.charthop.assessment;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AssessmentApplicationTests {
@@ -60,5 +64,36 @@ class AssessmentApplicationTests {
         assertTrue(output.contains("5cc733cb69c8aa4637693d34"));
         assertTrue(output.contains("Invalid date format."));
         assertTrue(output.contains("Goodbye."));
+    }
+
+    @Test
+    void cliWritesCsvFileAndRecoversFromInvalidDateRange(@TempDir Path tempDir) throws IOException {
+        Path csvOut = tempDir.resolve("org-export.csv");
+        String simulatedInput = String.join("\n",
+                // Invalid dateA > dateB should print error and stay in menu
+                "3", "5a13d80fcfed7957fe6c0511", "2020-01-01", "2019-01-01",
+                // Export CSV to file
+                "5", "2021-02-01", csvOut.toString(),
+                "0"
+        ) + "\n";
+
+        ByteArrayOutputStream outputBuffer = new ByteArrayOutputStream();
+        AssessmentApplication app = new AssessmentApplication(
+                new ByteArrayInputStream(simulatedInput.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(outputBuffer, true, StandardCharsets.UTF_8)
+        );
+        app.loadData(
+                Path.of("src/test/resources/changes.json"),
+                Path.of("src/test/resources/persons.json")
+        );
+        app.runMenuLoop();
+
+        String output = outputBuffer.toString(StandardCharsets.UTF_8);
+        assertTrue(output.contains("must not be after dateB"));
+        assertTrue(output.contains("Exported org CSV to"));
+        assertTrue(Files.isRegularFile(csvOut));
+        List<String> lines = Files.readAllLines(csvOut, StandardCharsets.UTF_8);
+        assertEquals(9, lines.size());
+        assertTrue(lines.get(0).startsWith("job_id,title,person_name,"));
     }
 }

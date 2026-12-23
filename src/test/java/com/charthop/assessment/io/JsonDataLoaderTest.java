@@ -6,8 +6,10 @@ import com.charthop.assessment.model.ChangeType;
 import com.charthop.assessment.model.Person;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigDecimal;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -15,6 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JsonDataLoaderTest {
 
@@ -154,5 +157,40 @@ class JsonDataLoaderTest {
         Change delete = changes.get(5);
         assertEquals(ChangeType.DELETE, delete.type());
         assertNull(delete.data());
+    }
+
+    @Test
+    void handlesEmptyInputAlternativeIsoOffsetsUnknownEnumsAndFilePaths() throws IOException {
+        assertTrue(loader.loadChanges(new StringReader("")).isEmpty());
+        assertTrue(loader.loadPersons(new StringReader("null")).isEmpty());
+
+        String json = """
+                [
+                  {
+                    "_id": "c1",
+                    "jobId": "j1",
+                    "type": "FUTURE_UNKNOWN_TYPE",
+                    "date": "2020-01-01",
+                    "status": "ACTIVE",
+                    "createAt": "2020-01-01T12:00:00Z"
+                  },
+                  {
+                    "_id": "c2",
+                    "jobId": "j1",
+                    "type": "CREATE",
+                    "date": "2020-01-02",
+                    "status": "ACTIVE",
+                    "createAt": "2020-01-02T12:00:00.500+02:00"
+                  }
+                ]
+                """;
+        List<Change> parsed = loader.loadChanges(new StringReader(json));
+        assertEquals(2, parsed.size());
+        assertNull(parsed.get(0).type(), "Unknown enum value deserializes as null");
+        assertEquals(Instant.parse("2020-01-01T12:00:00Z"), parsed.get(0).createAt());
+        assertEquals(Instant.parse("2020-01-02T10:00:00.500Z"), parsed.get(1).createAt());
+
+        assertEquals(41, loader.loadChanges(Path.of("src/test/resources/changes.json")).size());
+        assertEquals(43, loader.loadPersons(Path.of("src/test/resources/persons.json")).size());
     }
 }

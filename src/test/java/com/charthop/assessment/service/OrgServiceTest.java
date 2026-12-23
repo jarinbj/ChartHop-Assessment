@@ -347,15 +347,146 @@ class OrgServiceTest {
     void csvExporterEscapesCommasQuotesAndNewlines() {
         List<Person> persons = List.of(person("p1", "Jane \"J\"", "O'Connor, Jr."));
         List<Change> changes = List.of(
-                createJob("c1", "ceo", "2020-01-01", "CEO, Founder", usd(250000)),
+                createJob("c1", "ceo", "2020-01-01", "CEO, Founder\nBoard Chair", usd(250000)),
                 hire("h1", "ceo", "2020-01-01", "p1")
         );
 
         OrgService service = new OrgService(changes, persons);
         String csv = service.exportOrgOnDate(LocalDate.of(2020, 1, 1));
-        String[] lines = csv.split("\n");
 
-        assertEquals(OrgCsvExporter.HEADER, lines[0]);
-        assertEquals("ceo,\"CEO, Founder\",\"Jane \"\"J\"\" O'Connor, Jr.\",,,250000,USD", lines[1]);
+        assertEquals(
+                OrgCsvExporter.HEADER + "\n"
+                        + "ceo,\"CEO, Founder\nBoard Chair\",\"Jane \"\"J\"\" O'Connor, Jr.\",,,250000,USD",
+                csv
+        );
+    }
+
+    @Test
+    void multiHopDeletedManagersReparentToNearestLivingAncestorOrCeo() {
+        List<Person> persons = List.of(
+                person("p-ceo", "Alice", "CEO"),
+                person("p-ic", "Carol", "IC")
+        );
+        List<Change> changes = List.of(
+                createJob("c1", "ceo", "2020-01-01", "CEO", usd(300000)),
+                hire("h1", "ceo", "2020-01-01", "p-ceo"),
+                createJob("c2", "vp", "2020-01-01", "VP", usd(200000)),
+                updateManager("m2", "vp", "2020-01-01", "ceo"),
+                createJob("c3", "dir", "2020-01-01", "Director", usd(160000)),
+                updateManager("m3", "dir", "2020-01-01", "vp"),
+                createJob("c4", "ic", "2020-01-01", "Engineer", usd(100000)),
+                updateManager("m4", "ic", "2020-01-01", "dir"),
+                hire("h4", "ic", "2020-01-01", "p-ic"),
+                // Both Director and VP are deleted; IC must walk 2 hops to reach CEO
+                deleteJob("d2", "vp", "2020-06-01"),
+                deleteJob("d3", "dir", "2020-06-01")
+        );
+
+        OrgService service = new OrgService(changes, persons);
+        LocalDate date = LocalDate.of(2020, 6, 15);
+
+        OrgNode root = service.getGraphOnDate(date).orElseThrow();
+        assertEquals("ceo", root.jobId());
+        assertEquals(1, root.directReports().size());
+        assertEquals("ic", root.directReports().getFirst().jobId());
+        assertEquals("dir", service.getJobOnDate("ic", date).orElseThrow().managerId());
+        assertEquals(0, BigDecimal.valueOf(400000).compareTo(
+                service.getCompensationRollup("ceo", date).orElseThrow()));
+    }
+
+    @Test
+    void compensationRollupThrowsOnMixedCurrencies() {
+        List<Person> persons = List.of(
+                person("p1", "Alice", "CEO"),
+                person("p2", "Hans", "CTO")
+        );
+        List<Change> changes = List.of(
+                createJob("c1", "ceo", "2020-01-01", "CEO", usd(300000)),
+                hire("h1", "ceo", "2020-01-01", "p1"),
+                createJob("c2", "cto", "2020-01-01", "CTO",
+                        new Compensation("EUR", BigDecimal.valueOf(200000), null, null)),
+                updateManager("m2", "cto", "2020-01-01", "ceo"),
+                hire("h2", "cto", "2020-01-01", "p2")
+        );
+
+        OrgService service = new OrgService(changes, persons);
+        assertThrows(IllegalStateException.class,
+                () -> service.getCompensationRollup("ceo", LocalDate.of(2020, 1, 1)));
+    }
+
+    @Test
+    void handlesCorruptRecordsMissingCreateMissingPersonAndDuplicatePersonIds() {
+        List<Person> persons = List.of(
+                person("p1", "Old", "Name"),
+                person("p1", "New", "Name")
+        );
+        List<Change> changes = List.of(
+                // Job with no CREATE at all -> ignored with WARNING
+                updateManager("no-create", "orphan-job", "2020-01-01", "ceo"),
+                // Active change with null type (e.g. unknown enum deserialized by Gson) -> ERROR & skipped
+                new Change("bad-enum", "ceo", null, LocalDate.of(2020, 1, 2), null, ChangeStatus.ACTIVE,
+                        new ChangeData("Bad", null, null, null, null, null, null), T1, null),
+                // Valid job hired to a missing personId -> graceful fallback
+                createJob("c1", "ceo", "2020-01-01", "CEO", usd(250000)),
+                hire("h1", "ceo", "2020-01-01", "missing-person-id"),
+                createJob("c2", "cto", "2020-01-01", "CTO", usd(200000)),
+                updateManager("m2", "cto", "2020-01-01", "ceo"),
+                hire("h2", "cto", "2020-01-01", "p1")
+        );
+
+        OrgService service = new OrgService(changes, persons);
+        LocalDate date = LocalDate.of(2020, 1, 5);
+
+        assertTrue(service.getJobOnDate("orphan-job", date).isEmpty());
+        assertEquals("Unknown (missing-person-id)",
+                service.getJobOnDate("ceo", date).orElseThrow().personName());
+        assertEquals("New Name",
+                service.getJobOnDate("cto", date).orElseThrow().personName());
+
+        List<DataQualityIssue> issues = service.getDataQualityIssues();
+        assertTrue(issues.stream().anyMatch(i ->
+                i.severity() == DataQualityIssue.Severity.ERROR && "bad-enum".equals(i.changeId())));
+        assertTrue(issues.stream().anyMatch(i -> "orphan-job".equals(i.jobId())));
+        assertTrue(issues.stream().anyMatch(i -> "p1".equals(i.changeId())));
+    }
+
+    @Test
+    void getChangesBetweenDatesEnforcesHalfOpenBoundarySameDateAndBigDecimalScale() {
+        List<Change> changes = List.of(
+                createJob("c1", "j1", "2020-01-01", "VP",
+                        new Compensation("USD", new BigDecimal("100000"), null, null)),
+                new Change("u1", "j1", ChangeType.UPDATE, LocalDate.of(2020, 2, 1), null, ChangeStatus.ACTIVE,
+                        new ChangeData("SVP", null, null, null, null, null, null), T1, null),
+                new Change("u2", "j1", ChangeType.UPDATE, LocalDate.of(2020, 3, 1), null, ChangeStatus.ACTIVE,
+                        new ChangeData(null, null, null, null, null,
+                                new Compensation("USD", new BigDecimal("100000.00"), null, null), null), T1, null)
+        );
+
+        OrgService service = new OrgService(changes, List.of());
+
+        // Same date -> no changes, no events
+        JobDiff sameDay = service.getChangesBetweenDates("j1", LocalDate.of(2020, 2, 1), LocalDate.of(2020, 2, 1));
+        assertEquals(LifecycleTransition.UNCHANGED_ACTIVE, sameDay.lifecycle());
+        assertFalse(sameDay.hasChanges());
+        assertTrue(sameDay.events().isEmpty());
+
+        // Half-open (2020-02-01, 2020-03-01]: title change on 2020-02-01 is in "before" state, NOT in diff;
+        // 100000 vs 100000.00 is numerically equal so net field changes is empty while event is recorded
+        JobDiff halfOpen = service.getChangesBetweenDates("j1", LocalDate.of(2020, 2, 1), LocalDate.of(2020, 3, 1));
+        assertTrue(halfOpen.changes().isEmpty(), "Title change on dateA belongs to before state and 100000 == 100000.00");
+        assertEquals(1, halfOpen.events().size());
+        assertEquals("u2", halfOpen.events().getFirst().changeId());
+    }
+
+    @Test
+    void returnsEmptyGraphAndHeaderOnlyCsvBeforeAnyJobExists() {
+        OrgService service = new OrgService(
+                List.of(createJob("c1", "ceo", "2020-05-01", "CEO", usd(250000))),
+                List.of()
+        );
+
+        LocalDate beforeOrg = LocalDate.of(2019, 1, 1);
+        assertTrue(service.getGraphOnDate(beforeOrg).isEmpty());
+        assertEquals(OrgCsvExporter.HEADER, service.exportOrgOnDate(beforeOrg));
     }
 }

@@ -158,6 +158,10 @@ public class AssessmentApplication {
         if (Files.isRegularFile(parent)) {
             return parent.normalize();
         }
+        Path bundled = Path.of("src", "test", "resources", filename);
+        if (Files.isRegularFile(bundled)) {
+            return bundled;
+        }
         return null;
     }
 
